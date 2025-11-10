@@ -26,7 +26,21 @@ function KonektiMain(){
 	var client = new Environment()
     client.setPlayers({
         'rand1': new RandomPlayer(),
-        'rand2': new RandomPlayer()
+        'ga': new Team123Agent({
+            trainOnInit: false,      // false = usa pesos preentrenados [0.515, -3.451, 0.787] (más rápido)
+                                     // true = reentrena desde cero (puede tardar varios minutos)
+            popSize: 40,             // población más grande para mejor exploración
+            generations: 30,         // más generaciones para mejor convergencia
+            gamesPerEval: 8,         // más partidas por evaluación para mejor estimación
+            elites: 3,               // mantener más individuos élite
+            tournamentK: 4,          // torneo más grande
+            mutationStd: 0.25,       // mutación más controlada
+            boardSizeForTraining: [4, 5, 6, 7], // múltiples tamaños para mejor generalización
+            maxMovesToEvaluate: 500, // límite máximo de movimientos (aumentado)
+            useFastFeatures: true,   // usar features rápidas (sin safe) para mayor velocidad
+            adaptiveSampling: true   // muestreo adaptativo según tiempo disponible
+        })
+
         // Add your agent here: for example if you create a class "MyAgent" and your team is "RexTeam" add something like
         //'RexTeam': new MyAgent()
         // You will be able to call it from the interface using the name of your team playing with red or yellow pieces
@@ -39,15 +53,15 @@ function KonektiMain(){
 	// Connects the video with the HTML component
 	var btn2=[
 		{'plugin':'raw', 'setup':["time", '', {'tag':'input', 'width':'150px', 'class':"w3-bar-item w3-input w3-border w3-round-xlarge",
-			'placeholder':"&#xf252; Time (secs)", 'style':"margin-top:2px;margin-bottom:2px;font-family: FontAwesome, Arial, Verdana, sans-serif;"}]},
+			'placeholder':"&#xf252; Time (secs)", 'value':'10', 'style':"margin-top:2px;margin-bottom:2px;font-family: FontAwesome, Arial, Verdana, sans-serif;"}]},
 			{'plugin':'raw', 'setup':["size", '', {'tag':'input', 'width':'150px', 'class':"w3-bar-item w3-input w3-border w3-round-xlarge",
-			'placeholder':"&#xf00a; Size", 'style':"margin-top:2px;margin-bottom:2px;font-family: FontAwesome, Arial, Verdana, sans-serif;"}]},
+			'placeholder':"&#xf00a; Size", 'value':'5', 'style':"margin-top:2px;margin-bottom:2px;font-family: FontAwesome, Arial, Verdana, sans-serif;"}]},
         {'plugin':'raw', 'setup':["R", '', {'tag':'input', 'width':'150px', 'class':"w3-bar-item w3-input w3-border w3-round-xlarge",
-			'placeholder':"&#xf111; Red", 'style':"margin-top:2px;margin-bottom:2px;font-family: FontAwesome, Arial, Verdana, sans-serif;"}]},
+			'placeholder':"&#xf111; Red", 'value':'ga', 'style':"margin-top:2px;margin-bottom:2px;font-family: FontAwesome, Arial, Verdana, sans-serif;"}]},
         {'plugin':'raw', 'setup':["R_time", '&#xf252;  White', {'width':'150px', 'class':"w3-bar-item w3-input w3-border w3-round-xlarge",
 			'style':"margin-top:2px;margin-bottom:2px;font-family: FontAwesome, Arial, Verdana, sans-serif;"}]},
         {'plugin':'raw', 'setup':["Y", '', {'tag':'input', 'width':'150px', 'class':"w3-bar-item w3-input w3-border w3-round-xlarge",
-			'placeholder':"&#xf10c; Yellow", 'style':"margin-top:2px;margin-bottom:2px;font-family: FontAwesome, Arial, Verdana, sans-serif;"}]},
+			'placeholder':"&#xf10c; Yellow", 'value':'rand1', 'style':"margin-top:2px;margin-bottom:2px;font-family: FontAwesome, Arial, Verdana, sans-serif;"}]},
         {'plugin':'raw', 'setup':["Y_time", '&#xf252; Yellow', {'width':'150px', 'class':"w3-bar-item w3-input w3-border w3-round-xlarge",
 			'style':"margin-top:2px;margin-bottom:2px;font-family: FontAwesome, Arial, Verdana, sans-serif;"}]},
 		{'plugin':'btn', 'setup':["play","fa-play", '', null, {'title':'Cara', 'class':'w3-right'}]}

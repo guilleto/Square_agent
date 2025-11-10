@@ -470,3 +470,389 @@ function custom_commands() {
     },
   ];
 }
+
+/*
+  GAPlayer: Agente que utiliza un Algoritmo Genético para encontrar pesos de una heurística
+  - Por defecto usa weights_pretrained si trainOnInit=false (rápido para competir)
+  - Si trainOnInit=true entrena en init() (puede tardar)
+*/
+
+class Team123Agent extends Agent {
+  constructor(opts = {}) {
+    super();
+    this.board = new Board();
+    // Parámetros del GA (ajustables)
+    this.ga = {
+      popSize: opts.popSize || 30,
+      generations: opts.generations || 20,
+      elites: opts.elites || 2,
+      tournamentK: opts.tournamentK || 3,
+      mutationStd: opts.mutationStd || 0.3,
+      gamesPerEval: opts.gamesPerEval || 6,
+      trainOnInit: opts.trainOnInit || false, // por defecto false para no bloquear la UI
+      boardSizeForTraining: opts.boardSizeForTraining || [4, 5, 6], // múltiples tamaños para entrenamiento
+      maxMovesToEvaluate: opts.maxMovesToEvaluate || 500, // límite de movimientos a evaluar (aumentado)
+      useFastFeatures: opts.useFastFeatures !== undefined ? opts.useFastFeatures : true, // usar features rápidas (sin safe)
+      adaptiveSampling: opts.adaptiveSampling !== undefined ? opts.adaptiveSampling : true, // muestreo adaptativo según tiempo
+    };
+
+    // Pesos por defecto (preentrenados - obtenidos mediante GA)
+    // w_gain=0.515, w_give=-3.451, w_safe=0.787
+    this.weights_pretrained = opts.weights_pretrained || [0.515, -3.451, 0.787];
+
+    this.weights = this.weights_pretrained.slice();
+    this.rnd = Math.random;
+  }
+
+  init(color, board, time = 20000) {
+    this.color = color;
+    this.time = time;
+    this.size = board.length;
+
+    // Si queremos entrenar en init (cuidado con el tiempo). Por defecto está false.
+    if (this.ga.trainOnInit) {
+      const startTrain = Date.now();
+      try {
+        const result = this.runGA();
+        this.weights = result.weights.slice();
+        // Guardar en una propiedad para acceso posterior
+        this.bestWeights = this.weights.slice();
+        this.bestFitness = result.fitness;
+      } catch (error) {
+        console.error("[GAPlayer] ERROR durante entrenamiento:", error);
+        this.weights = this.weights_pretrained.slice();
+      }
+    }
+  }
+
+  // compute: elegir el mejor movimiento según weights (optimizado para velocidad y tiempo limitado)
+  compute(board, time) {
+    const moves = this.board.valid_moves(board);
+    // Si no hay movimientos (teórico) o 1 movimiento, devolverlo
+    if (moves.length <= 1) {
+      return moves[0];
+    }
+
+    const boardSize = board.length;
+    const isLargeBoard = boardSize > 10;
+    const startTime = Date.now();
+    const timeLimit = Math.max(100, time * 0.85); // usar 85% del tiempo, mínimo 100ms
+    const useFast = this.ga.useFastFeatures || time < 5000; // usar features rápidas si tiempo < 5s
+
+    // Muestreo adaptativo: calcular cuántos movimientos podemos evaluar
+    let maxMoves = this.ga.maxMovesToEvaluate;
+    if (this.ga.adaptiveSampling && time < 10000) {
+      // Estimar movimientos basado en tiempo disponible
+      // Asumiendo ~1-2ms por movimiento con features rápidas, ~5-10ms con features completas
+      const timePerMove = useFast ? 1.5 : 7;
+      const estimatedMoves = Math.floor(timeLimit / timePerMove);
+      maxMoves = Math.min(maxMoves, Math.max(50, estimatedMoves)); // mínimo 50, máximo maxMovesToEvaluate
+    }
+
+    // Estrategia inteligente: priorizar movimientos que cierran cuadros
+    let movesToEvaluate = moves;
+    if (moves.length > maxMoves) {
+      // Pre-filtrar: buscar movimientos que cierran cuadros (más prometedores)
+      const promisingMoves = [];
+      const otherMoves = [];
+      const quickCheckLimit = Math.min(200, moves.length); // revisar hasta 200 rápidamente
+
+      for (let i = 0; i < quickCheckLimit; i++) {
+        const m = moves[i];
+        const sim = this.board.clone(board);
+        const ply = this.color == "R" ? -1 : -2;
+        this.board.move(sim, m[0], m[1], m[2], ply);
+        const gain = this.countOwned(sim, this.color) - this.countOwned(board, this.color);
+        if (gain > 0) {
+          promisingMoves.push(m);
+        } else {
+          otherMoves.push(m);
+        }
+      }
+
+      // Agregar movimientos restantes si no los revisamos todos
+      if (quickCheckLimit < moves.length) {
+        otherMoves.push(...moves.slice(quickCheckLimit));
+      }
+
+      // Tomar todos los prometedores + muestrear del resto
+      const sampleSize = Math.max(0, maxMoves - promisingMoves.length);
+      const sampled = [];
+      const indices = new Set();
+
+      // Muestrear aleatoriamente del resto
+      while (sampled.length < sampleSize && otherMoves.length > 0) {
+        const idx = Math.floor(Math.random() * otherMoves.length);
+        if (!indices.has(idx)) {
+          indices.add(idx);
+          sampled.push(otherMoves[idx]);
+        }
+        // Evitar loop infinito si hay muchos duplicados
+        if (indices.size >= otherMoves.length) break;
+      }
+
+      movesToEvaluate = promisingMoves.concat(sampled);
+    }
+
+    let bestMove = movesToEvaluate[0];
+    let bestScore = -Infinity;
+
+    let evaluated = 0;
+    for (let m of movesToEvaluate) {
+      evaluated++;
+
+      // Verificar tiempo restante
+      const elapsed = Date.now() - startTime;
+      if (elapsed > timeLimit) {
+        break;
+      }
+
+      const simulated = this.board.clone(board);
+      const ply = this.color == "R" ? -1 : -2;
+      // aplicar movimiento en copia
+      this.board.move(simulated, m[0], m[1], m[2], ply);
+      const features = this.computeFeatures(board, simulated, this.color, useFast);
+      const score = this.dot(this.weights, features) + 1e-9 * (Math.random() - 0.5); // romper empates
+      if (score > bestScore) {
+        bestScore = score;
+        bestMove = m;
+      }
+    }
+    return bestMove;
+  }
+
+  // --- features: [gain, -give, safeCount] ---
+  // Versión optimizada: puede omitir 'safe' para ser más rápida
+  computeFeatures(origBoard, newBoard, color, fast = false) {
+    // gain: cuadros cerrados por este movimiento (para color)
+    const gain = this.countOwned(newBoard, color) - this.countOwned(origBoard, color);
+    // give: cuadros con 3 lados en newBoard (potenciales para el oponente)
+    const give = this.countThreeSided(newBoard);
+
+    if (fast) {
+      // Versión rápida: solo gain y give (safe es muy costoso)
+      return [gain, -give, 0]; // safe = 0 cuando se omite
+    }
+
+    // Versión completa: incluye safe (más lento)
+    const safe = this.countSafeMoves(newBoard);
+    return [gain, -give, safe];
+  }
+
+  countOwned(board, color) {
+    let c = 0;
+    for (let i = 0; i < board.length; i++)
+      for (let j = 0; j < board.length; j++)
+        if (board[i][j] < 0) {
+          if (color == "R" && board[i][j] == -1) c++;
+          if (color == "Y" && board[i][j] == -2) c++;
+        }
+    return c;
+  }
+
+  countThreeSided(board) {
+    let total = 0;
+    for (let i = 0; i < board.length; i++) {
+      for (let j = 0; j < board.length; j++) {
+        if (board[i][j] >= 0) {
+          let sides = 0;
+          if ((board[i][j] & 1) == 1) sides++;
+          if ((board[i][j] & 2) == 2) sides++;
+          if ((board[i][j] & 4) == 4) sides++;
+          if ((board[i][j] & 8) == 8) sides++;
+          if (sides == 3) total++;
+        }
+      }
+    }
+    return total;
+  }
+
+  countSafeMoves(board) {
+    // Safe = número de movimientos que no dejan cuadros con 3 lados
+    const moves = this.board.valid_moves(board);
+    let safe = 0;
+    for (let m of moves) {
+      const sim = this.board.clone(board);
+      // use dummy ply (no fill color effect needed here)
+      this.board.move(sim, m[0], m[1], m[2], -1);
+      if (this.countThreeSided(sim) == 0) safe++;
+    }
+    return safe;
+  }
+
+  dot(a, b) {
+    let s = 0;
+    for (let i = 0; i < Math.min(a.length, b.length); i++) s += a[i] * b[i];
+    return s;
+  }
+
+  // ----------------- GA implementation -----------------
+
+  // Run GA and return best weights
+  runGA() {
+    const pop = this.initPopulation();
+    for (let g = 0; g < this.ga.generations; g++) {
+      // Evaluate
+      const fitness = pop.map((ind) => this.evaluateChromosome(ind));
+      // Sort by fitness desc
+      const idx = fitness
+        .map((v, i) => [v, i])
+        .sort((a, b) => b[0] - a[0])
+        .map((x) => x[1]);
+      const sortedPop = idx.map((i) => pop[i]);
+      // Elitismo
+      const newPop = [];
+      for (let e = 0; e < this.ga.elites; e++) newPop.push(sortedPop[e].slice());
+      // Rellenar con cruces y mutaciones (usar fitness ya calculado para optimizar)
+      while (newPop.length < this.ga.popSize) {
+        const p1 = this.tournamentSelect(pop, fitness);
+        const p2 = this.tournamentSelect(pop, fitness);
+        const [c1, c2] = this.crossover(p1, p2);
+        this.mutate(c1);
+        this.mutate(c2);
+        newPop.push(c1);
+        if (newPop.length < this.ga.popSize) newPop.push(c2);
+      }
+      pop.splice(0, pop.length, ...newPop);
+      if (g % 5 == 0 || g == this.ga.generations - 1) {
+        console.log(
+          `GA gen ${g}: mejor fitness=${fitness[idx[0]].toFixed(3)}, pesos=[${sortedPop[0][0].toFixed(
+            3
+          )}, ${sortedPop[0][1].toFixed(3)}, ${sortedPop[0][2].toFixed(3)}]`
+        );
+      }
+    }
+    // final evaluation
+    const finalFit = pop.map((ind) => this.evaluateChromosome(ind));
+    const bestIndex = finalFit.indexOf(Math.max(...finalFit));
+    return {
+      weights: pop[bestIndex],
+      fitness: finalFit[bestIndex],
+    };
+  }
+
+  initPopulation() {
+    const pop = [];
+    for (let i = 0; i < this.ga.popSize; i++) {
+      // generar tres pesos cerca de valores razonables
+      const ind = [this.randn(0.8, 0.5), this.randn(-2.0, 0.8), this.randn(0.3, 0.5)];
+      pop.push(ind);
+    }
+    return pop;
+  }
+
+  // Evaluar individuo mediante simulaciones rápidas contra RandomPlayer
+  // Ahora entrena con múltiples tamaños de tablero para mejor generalización
+  evaluateChromosome(ind) {
+    // jugar N partidas donde el agente con estos pesos juega contra RandomPlayer
+    let points = 0;
+    const sizes = Array.isArray(this.ga.boardSizeForTraining)
+      ? this.ga.boardSizeForTraining
+      : [this.ga.boardSizeForTraining];
+
+    // Distribuir partidas entre diferentes tamaños
+    for (let g = 0; g < this.ga.gamesPerEval; g++) {
+      // Seleccionar tamaño aleatorio de la lista
+      const size = sizes[Math.floor(Math.random() * sizes.length)];
+      const score = this.simulateGame(ind, size);
+      points += score;
+    }
+    return points / this.ga.gamesPerEval;
+  }
+
+  // simular una partida rápida y devolver el diferencia de puntos (mi agente - random)
+  simulateGame(ind, size = null) {
+    const bObj = new Board();
+    // Si no se especifica tamaño, usar el primero de la lista o el valor único
+    if (size === null) {
+      size = Array.isArray(this.ga.boardSizeForTraining)
+        ? this.ga.boardSizeForTraining[0]
+        : this.ga.boardSizeForTraining;
+    }
+    let board = bObj.init(size);
+    // players: agent with weights ind plays as R, random as Y (alternate starting)
+    // Alternate who starts for variety
+    let player = Math.random() < 0.5 ? "R" : "Y";
+    const myPly = "R";
+    while (true) {
+      const valid = bObj.valid_moves(board);
+      if (valid.length == 0) break;
+      let move;
+      if (player == myPly) {
+        // choose greedily using ind weights
+        let best = valid[0];
+        let bestScore = -Infinity;
+        for (let m of valid) {
+          const sim = bObj.clone(board);
+          bObj.move(sim, m[0], m[1], m[2], -1);
+          const features = this.computeFeatures(board, sim, myPly);
+          const s = this.dot(ind, features) + 1e-9 * (Math.random() - 0.5);
+          if (s > bestScore) {
+            bestScore = s;
+            best = m;
+          }
+        }
+        move = best;
+      } else {
+        // Random player
+        move = valid[Math.floor(Math.random() * valid.length)];
+      }
+      const ply = player == "R" ? -1 : -2;
+      const ok = bObj.move(board, move[0], move[1], move[2], ply);
+      if (!ok) break;
+      const w = bObj.winner(board);
+      if (w != " ") break;
+      // switch
+      player = player == "R" ? "Y" : "R";
+    }
+    // devolver diferencia de cuadros
+    const myScore = this.countOwned(board, "R");
+    const oppScore = this.countOwned(board, "Y");
+    return myScore - oppScore;
+  }
+
+  // Selection por torneo (optimizado: usa fitness precalculado si está disponible)
+  tournamentSelect(pop, fitnessArray = null) {
+    let best = null;
+    let bestFit = -Infinity;
+    for (let k = 0; k < this.ga.tournamentK; k++) {
+      const i = Math.floor(Math.random() * pop.length);
+      const ind = pop[i];
+      // Usar fitness precalculado si está disponible, sino calcularlo
+      const fit = fitnessArray !== null ? fitnessArray[i] : this.evaluateChromosome(ind);
+      if (fit > bestFit) {
+        bestFit = fit;
+        best = ind;
+      }
+    }
+    return best.slice();
+  }
+
+  // one point crossover
+  crossover(p1, p2) {
+    const n = Math.min(p1.length, p2.length);
+    const cp = 1 + Math.floor(Math.random() * (n - 1));
+    const c1 = p1.slice(0, cp).concat(p2.slice(cp));
+    const c2 = p2.slice(0, cp).concat(p1.slice(cp));
+    return [c1, c2];
+  }
+
+  mutate(ind) {
+    for (let i = 0; i < ind.length; i++) {
+      if (Math.random() < 0.3) {
+        ind[i] += this.randn(0, this.ga.mutationStd);
+      }
+    }
+  }
+
+  // util: gaussian with given mean=mu and std=sigma
+  randn(mu = 0, sigma = 1) {
+    // Box-Muller
+    let u = 0,
+      v = 0;
+    while (u === 0) u = Math.random();
+    while (v === 0) v = Math.random();
+    let num = Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+    return num * sigma + mu;
+  }
+}
